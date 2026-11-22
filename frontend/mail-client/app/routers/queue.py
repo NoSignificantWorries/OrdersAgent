@@ -1268,6 +1268,7 @@ async def reply_to_email(
     request: Request,
     body: Annotated[str, Form(...)],
     attachments: Annotated[list[UploadFile] | None, File()] = None,
+    reply_all: Annotated[bool, Form()] = False,
 ):
     attachments = attachments or []
     
@@ -1336,7 +1337,10 @@ async def reply_to_email(
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
                 mail_service_url,
-                data={"body": body},
+                data={
+                    "body": body,
+                    "reply_all": "true" if reply_all else "false",
+                },
                 files=files,
             )
     except httpx.RequestError as e:
@@ -1429,6 +1433,7 @@ async def get_reply_draft(
     email_id: int,
     request: Request,
     source_type: str | None = Query(default=None),
+    reply_all: bool = Query(default=False),
 ):
     user = auth.get_current_user(request)
     if not user:
@@ -1455,7 +1460,10 @@ async def get_reply_draft(
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.get(
                 mail_service_url,
-                params={"source_type": normalized_source_type},
+                params={
+                    "source_type": normalized_source_type,
+                    "reply_all": "true" if reply_all else "false",
+                },
             )
     except httpx.RequestError as e:
         raise HTTPException(status_code=502, detail=f"Mail service unavailable: {e}") from e

@@ -528,6 +528,8 @@ function normalizeSingleInboxDetailItem(item) {
         id: item.taskid ?? item.id ?? item.emailid ?? item.email_id ?? 0,
         email_id: item.emailid ?? item.email_id ?? null,
         mailbox: item.mailbox || "",
+        toheader: String(item.toheader ?? item.to_header ?? "").trim(),
+        ccheader: String(item.ccheader ?? item.cc_header ?? "").trim(),
         uid: item.emailuid ?? item.email_uid ?? null,
 
         sender: item.emailfrom || item.email_from || "Неизвестный отправитель",

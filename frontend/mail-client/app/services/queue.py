@@ -497,6 +497,8 @@ async def get_email_detail_for_user(
                 e.in_reply_to,
                 e.references_header AS references,
                 e.email_from,
+                e.to_header,
+                e.cc_header,
                 e.email_subject,
                 e.raw_email,
                 e.email_date,
@@ -580,6 +582,8 @@ async def get_email_detail_for_user(
                 e.in_reply_to,
                 e.references_header,
                 e.email_from,
+                e.to_header,
+                e.cc_header,
                 e.email_subject,
                 e.raw_email,
                 e.email_date,
@@ -633,6 +637,8 @@ async def get_email_detail_for_user(
         "mailbox": row["mailbox"],
         "emailuid": row["email_uid"],
         "emailfrom": row["email_from"],
+        "toheader": row["to_header"] or "",
+        "ccheader": row["cc_header"] or "",
         "emailsubject": row["email_subject"],
         "rawemail": row["raw_email"],
         "emaildate": row["email_date"].isoformat() if row["email_date"] else None,
@@ -694,56 +700,59 @@ async def get_email_detail_for_user(
 NOVOSIBIRSK_TZ = ZoneInfo("Asia/Novosibirsk")
 
 
+# def _order_thread_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+#     if not items:
+#         return []
+
+#     by_message_id: dict[str, dict[str, Any]] = {}
+#     children_map: dict[str, list[dict[str, Any]]] = {}
+#     roots: list[dict[str, Any]] = []
+
+#     for item in items:
+#         msg_id = _normalize_message_id(item.get("message_id"))
+#         if msg_id:
+#             by_message_id[msg_id] = item
+
+#     for item in items:
+#         parent_id = _normalize_message_id(item.get("in_reply_to"))
+#         if parent_id and parent_id in by_message_id:
+#             children_map.setdefault(parent_id, []).append(item)
+#         else:
+#             roots.append(item)
+
+#     for child_list in children_map.values():
+#         child_list.sort(key=_thread_sort_dt)
+
+#     roots.sort(key=_thread_sort_dt)
+
+#     ordered: list[dict[str, Any]] = []
+#     visited: set[tuple[str, int]] = set()
+
+#     def walk(node: dict[str, Any]) -> None:
+#         node_key = (str(node.get("thread_source")), int(node.get("source_id")))
+#         if node_key in visited:
+#             return
+#         visited.add(node_key)
+#         ordered.append(node)
+
+#         node_msg_id = _normalize_message_id(node.get("message_id"))
+#         if not node_msg_id:
+#             return
+
+#         for child in children_map.get(node_msg_id, []):
+#             walk(child)
+
+#     for root in roots:
+#         walk(root)
+
+#     remaining = [item for item in items if (str(item.get("thread_source")), int(item.get("source_id"))) not in visited]
+#     remaining.sort(key=_thread_sort_dt)
+#     ordered.extend(remaining)
+
+#     return ordered
+
 def _order_thread_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if not items:
-        return []
-
-    by_message_id: dict[str, dict[str, Any]] = {}
-    children_map: dict[str, list[dict[str, Any]]] = {}
-    roots: list[dict[str, Any]] = []
-
-    for item in items:
-        msg_id = _normalize_message_id(item.get("message_id"))
-        if msg_id:
-            by_message_id[msg_id] = item
-
-    for item in items:
-        parent_id = _normalize_message_id(item.get("in_reply_to"))
-        if parent_id and parent_id in by_message_id:
-            children_map.setdefault(parent_id, []).append(item)
-        else:
-            roots.append(item)
-
-    for child_list in children_map.values():
-        child_list.sort(key=_thread_sort_dt)
-
-    roots.sort(key=_thread_sort_dt)
-
-    ordered: list[dict[str, Any]] = []
-    visited: set[tuple[str, int]] = set()
-
-    def walk(node: dict[str, Any]) -> None:
-        node_key = (str(node.get("thread_source")), int(node.get("source_id")))
-        if node_key in visited:
-            return
-        visited.add(node_key)
-        ordered.append(node)
-
-        node_msg_id = _normalize_message_id(node.get("message_id"))
-        if not node_msg_id:
-            return
-
-        for child in children_map.get(node_msg_id, []):
-            walk(child)
-
-    for root in roots:
-        walk(root)
-
-    remaining = [item for item in items if (str(item.get("thread_source")), int(item.get("source_id"))) not in visited]
-    remaining.sort(key=_thread_sort_dt)
-    ordered.extend(remaining)
-
-    return ordered
+    return sorted(items, key=_thread_sort_dt)
 
 
 def _to_novosibirsk_iso(dt) -> str | None:

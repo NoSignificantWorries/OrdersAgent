@@ -430,7 +430,8 @@
         const emailSubject = email.subject || email.emailsubject || "(без темы)";
         const emailSender = email.sender || email.emailfrom || "Без отправителя";
         const emailDate = email.date || email.emaildate || email.createdat || null;
-        const emailMailbox = email.mailbox || email.toheader || "";
+        const emailTo = String(email.toheader ?? email.to_header ?? "").trim();
+        const emailCc = String(email.ccheader ?? email.cc_header ?? "").trim();
         const emailContentSource = email.content || email.rawemail || "";
 
         const rawContent = String(emailContentSource || "")
@@ -656,6 +657,16 @@
         const savedReplyDraft = state.replyDrafts?.get(realEmailId) || "";
         const shouldShowReplyForm = state.openReplyForms?.has(realEmailId) === true;
 
+        if (!state.replyModes) {
+            state.replyModes = new Map();
+        }
+        if (!state.replyRecipients) {
+            state.replyRecipients = new Map();
+        }
+
+        const savedReplyAll = state.replyModes.get(realEmailId) === true;
+        const savedReplyRecipients = state.replyRecipients.get(realEmailId) || "";
+
         emailView.innerHTML = `
             <div class="email-card">
                 <div class="email-header">
@@ -745,7 +756,21 @@
 
                     <div class="email-meta">
                         <div><strong>От:</strong> ${escapeHtml(emailSender)}</div>
-                        <div><strong>Кому:</strong> ${escapeHtml(emailMailbox)}</div>
+
+                        <div style="white-space: normal; overflow-wrap: anywhere;">
+                            <strong>Кому:</strong> ${escapeHtml(emailTo || "Не указано")}
+                        </div>
+
+                        ${
+                            emailCc
+                                ? `
+                                    <div style="white-space: normal; overflow-wrap: anywhere;">
+                                        <strong>Копия:</strong> ${escapeHtml(emailCc)}
+                                    </div>
+                                `
+                                : ""
+                        }
+
                         <div><strong>Дата:</strong> ${emailDate ? `${escapeHtml(formatDate(emailDate))} ${escapeHtml(formatTimeOnly(emailDate))}` : "Дата неизвестна"}</div>
                     </div>
                 </div>
@@ -764,6 +789,17 @@
                         class="reply-form-block"
                         ${shouldShowReplyForm ? "" : "hidden"}
                     >
+                        <div
+                            id="reply-mode-label"
+                            class="decision-label"
+                            style="margin-bottom: 8px;"
+                        >${savedReplyAll ? "Ответить всем" : "Ответить"}</div>
+
+                        <div style="margin-bottom: 12px; white-space: normal; overflow-wrap: anywhere;">
+                            <strong>Кому:</strong>
+                            <span id="reply-recipients">${escapeHtml(savedReplyRecipients)}</span>
+                        </div>
+
                         <label for="reply-body-input" class="decision-label">Текст ответа</label>
                         <textarea
                             id="reply-body-input"
@@ -805,6 +841,15 @@
                                 ${shouldShowReplyForm ? "hidden" : ""}
                             >
                                 Ответить
+                            </button>
+
+                            <button
+                                type="button"
+                                id="reply-all-toggle-btn"
+                                class="reply-btn reply-btn-primary"
+                                ${shouldShowReplyForm ? "hidden" : ""}
+                            >
+                                Ответить всем
                             </button>
 
                             <button
@@ -907,6 +952,9 @@
         }
 
         const replyToggleBtn = document.getElementById("reply-toggle-btn");
+        const replyAllToggleBtn = document.getElementById("reply-all-toggle-btn");
+        const replyRecipientsEl = document.getElementById("reply-recipients");
+        const replyModeLabel = document.getElementById("reply-mode-label");
         const forwardToggleBtn = document.getElementById("forward-toggle-btn");
         const replyFormBlock = document.getElementById("reply-form-block");
         const replyBodyInput = document.getElementById("reply-body-input");
@@ -1061,63 +1109,100 @@
             };
         }
 
-        if (replyToggleBtn && replyFormBlock && replyBodyInput) {
-            replyToggleBtn.addEventListener("click", async () => {
-                try {
-                    if (state.pendingSilentRefresh === true) {
-                        state.pendingSilentRefresh = false;
-                    }
+        const openReplyForm = async (replyAll) => {
+            if (!replyFormBlock || !replyBodyInput) {
+                return;
+            }
 
-                    replyToggleBtn.disabled = true;
+            if (replyToggleBtn) replyToggleBtn.disabled = true;
+            if (replyAllToggleBtn) replyAllToggleBtn.disabled = true;
 
-                    let nextValue = String(replyBodyInput.value || "");
-                    const hasSavedDraft = String(nextValue).trim() !== "";
-
-                    if (!hasSavedDraft) {
-                        if (typeof loadReplyDraft !== "function") {
-                            throw new Error("Загрузка черновика ответа не подключена");
-                        }
-
-                        const sourceType =
-                            String(email.thread_source || email.source_type || "inbox") === "sent"
-                                ? "sent"
-                                : "inbox";
-
-                        const draft = await loadReplyDraft(realEmailId, {
-                            sourceType,
-                        });
-
-                        await ensureUserSignature(state);
-
-                        const replyDraftText =
-                            typeof window.MailFormatters?.htmlToPlainText === "function"
-                                ? window.MailFormatters.htmlToPlainText(draft?.body)
-                                : String(draft?.body || "");
-
-                        nextValue = prependSignatureToReplyDraft(
-                            replyDraftText,
-                            state.userSignature || "",
-                        );
-                    }
-
-                    replyBodyInput.value = nextValue;
-
-                    if (!state.replyDrafts) {
-                        state.replyDrafts = new Map();
-                    }
-                    state.replyDrafts.set(realEmailId, nextValue);
-
-                    state.openReplyForms?.add(realEmailId);
-                    replyFormBlock.hidden = false;
-                    replyToggleBtn.hidden = true;
-                    replyBodyInput.focus();
-                    replyBodyInput.setSelectionRange(0, 0);
-                } catch (error) {
-                    console.error(error);
-                    alert(error.message || "Не удалось открыть форму ответа");
-                } finally {
-                    replyToggleBtn.disabled = false;
+            try {
+                if (state.pendingSilentRefresh === true) {
+                    state.pendingSilentRefresh = false;
                 }
+
+                if (typeof loadReplyDraft !== "function") {
+                    throw new Error("Загрузка черновика ответа не подключена");
+                }
+
+                const sourceType =
+                    String(email.thread_source || email.source_type || "inbox") === "sent"
+                        ? "sent"
+                        : "inbox";
+
+                const draft = await loadReplyDraft(realEmailId, {
+                    sourceType,
+                    replyAll,
+                });
+
+                const recipients = String(draft?.to || "").trim();
+                if (!recipients) {
+                    throw new Error("Не удалось определить получателей ответа");
+                }
+
+                let nextValue = String(replyBodyInput.value || "");
+                const hasSavedDraft = nextValue.trim() !== "";
+
+                if (!hasSavedDraft) {
+                    await ensureUserSignature(state);
+
+                    const replyDraftText =
+                        typeof window.MailFormatters?.htmlToPlainText === "function"
+                            ? window.MailFormatters.htmlToPlainText(draft?.body)
+                            : String(draft?.body || "");
+
+                    nextValue = prependSignatureToReplyDraft(
+                        replyDraftText,
+                        state.userSignature || "",
+                    );
+                }
+
+                replyBodyInput.value = nextValue;
+
+                if (!state.replyDrafts) {
+                    state.replyDrafts = new Map();
+                }
+
+                state.replyDrafts.set(realEmailId, nextValue);
+                state.replyModes.set(realEmailId, replyAll);
+                state.replyRecipients.set(realEmailId, recipients);
+
+                if (replyRecipientsEl) {
+                    replyRecipientsEl.textContent = recipients;
+                }
+                if (replyModeLabel) {
+                    replyModeLabel.textContent = replyAll
+                        ? "Ответить всем"
+                        : "Ответить";
+                }
+
+                state.openReplyForms?.add(realEmailId);
+                replyFormBlock.hidden = false;
+
+                if (replyToggleBtn) replyToggleBtn.hidden = true;
+                if (replyAllToggleBtn) replyAllToggleBtn.hidden = true;
+
+                replyBodyInput.focus();
+                replyBodyInput.setSelectionRange(0, 0);
+            } catch (error) {
+                console.error(error);
+                alert(error.message || "Не удалось открыть форму ответа");
+            } finally {
+                if (replyToggleBtn) replyToggleBtn.disabled = false;
+                if (replyAllToggleBtn) replyAllToggleBtn.disabled = false;
+            }
+        };
+
+        if (replyToggleBtn) {
+            replyToggleBtn.addEventListener("click", () => {
+                openReplyForm(false);
+            });
+        }
+
+        if (replyAllToggleBtn) {
+            replyAllToggleBtn.addEventListener("click", () => {
+                openReplyForm(true);
             });
         }
 
@@ -1171,6 +1256,11 @@
                 state.isReplyInputComposing = false;
                 state.replyDrafts.delete(realEmailId);
                 state.openReplyForms?.delete(realEmailId);
+                state.replyModes.delete(realEmailId);
+                state.replyRecipients.delete(realEmailId);
+
+                if (replyRecipientsEl) replyRecipientsEl.textContent = "";
+                if (replyAllToggleBtn) replyAllToggleBtn.hidden = false;
             });
         }
 
@@ -1192,11 +1282,16 @@
 
                 replySendBtn.disabled = true;
                 if (replyToggleBtn) replyToggleBtn.disabled = true;
+                if (replyAllToggleBtn) replyAllToggleBtn.disabled = true;
                 if (replyCancelBtn) replyCancelBtn.disabled = true;
 
                 try {
                     const formData = new FormData();
                     formData.append("body", body);
+                    formData.append(
+                        "reply_all",
+                        state.replyModes.get(realEmailId) === true ? "true" : "false",
+                    );
 
                     const files = state.replyFiles.get(realEmailId) || [];
                     for (const file of files) {
@@ -1221,6 +1316,10 @@
                     window.MailPage?.showMailToast?.("Письмо отправлено");
                     state.replyDrafts.delete(realEmailId);
                     state.openReplyForms?.delete(realEmailId);
+                    state.replyModes.delete(realEmailId);
+                    state.replyRecipients.delete(realEmailId);
+
+                    if (replyRecipientsEl) replyRecipientsEl.textContent = "";
                     state.isReplyInputFocused = false;
                     state.isReplyInputComposing = false;
                     replyBodyInput.value = "";
@@ -1245,6 +1344,7 @@
                     state.isReplyFileDialogOpen = false;
                     replyFormBlock.hidden = true;
                     if (replyToggleBtn) replyToggleBtn.hidden = false;
+                    if (replyAllToggleBtn) replyAllToggleBtn.hidden = false;
                 } catch (e) {
                     console.error(e);
                     alert(e.message || "Не удалось отправить письмо");
@@ -1252,6 +1352,7 @@
                     state.isReplyFileDialogOpen = false;
                     replySendBtn.disabled = false;
                     if (replyToggleBtn) replyToggleBtn.disabled = false;
+                    if (replyAllToggleBtn) replyAllToggleBtn.disabled = false;
                     if (replyCancelBtn) replyCancelBtn.disabled = false;
                 }
             });

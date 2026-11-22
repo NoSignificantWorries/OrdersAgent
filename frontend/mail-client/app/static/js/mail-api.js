@@ -365,6 +365,7 @@
         const url = new URL(`/api/emails/${emailId}/reply-draft`, window.location.origin);
         url.search = new URLSearchParams({
             source_type: sourceType,
+            reply_all: options?.replyAll === true ? "true" : "false",
         }).toString();
 
         const resp = await fetch(url.toString(), {

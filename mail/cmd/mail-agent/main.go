@@ -159,7 +159,22 @@ func main() {
 
 			sourceType := strings.TrimSpace(r.URL.Query().Get("source_type"))
 
-			draft, err := storage.BuildReplyDraft(db, emailID, sourceType)
+			replyAll := false
+			if rawReplyAll := strings.TrimSpace(r.URL.Query().Get("reply_all")); rawReplyAll != "" {
+				var parseErr error
+				replyAll, parseErr = strconv.ParseBool(rawReplyAll)
+				if parseErr != nil {
+					writeJSONError(w, http.StatusBadRequest, "invalid reply_all")
+					return
+				}
+			}
+
+			draft, err := storage.BuildReplyDraftWithMode(
+				db,
+				emailID,
+				sourceType,
+				replyAll,
+			)
 			if err != nil {
 				log.Printf("reply draft failed | email_id=%d err=%v", emailID, err)
 				writeJSONError(w, http.StatusInternalServerError, "failed to build reply draft")
@@ -339,6 +354,16 @@ func main() {
 				return
 			}
 
+			replyAll := false
+			if rawReplyAll := strings.TrimSpace(r.FormValue("reply_all")); rawReplyAll != "" {
+				var parseErr error
+				replyAll, parseErr = strconv.ParseBool(rawReplyAll)
+				if parseErr != nil {
+					writeJSONError(w, http.StatusBadRequest, "invalid reply_all")
+					return
+				}
+			}
+
 			rawAttachments, err := readAttachments()
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -359,6 +384,7 @@ func main() {
 			if err := storage.ReplyToEmail(db, dbRepo, smtpClient, imapCfg, storage.ReplyToEmailRequest{
 				EmailID:     emailID,
 				Body:        body,
+				ReplyAll:    replyAll,
 				Attachments: attachments,
 			}); err != nil {
 				log.Printf("reply send failed | email_id=%d err=%v", emailID, err)

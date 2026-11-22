@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	messagecharset "github.com/emersion/go-message/charset"
 	"html"
 	"io"
 	"log"
@@ -53,6 +54,8 @@ type EmailReplyContext struct {
 	Mailbox          string
 	EmailFrom        string
 	ReplyTo          string
+	ToHeader         string
+	CcHeader         string
 	MessageID        string
 	InReplyTo        string
 	ReferencesHeader string
@@ -71,6 +74,7 @@ type ReplyAttachment struct {
 type ReplyToEmailRequest struct {
 	EmailID     int64
 	Body        string
+	ReplyAll    bool
 	Attachments []ReplyAttachment
 }
 
@@ -162,6 +166,141 @@ func extractReplyAddress(replyTo string, emailFrom string) (string, error) {
 	}
 
 	return "", fmt.Errorf("both Reply-To and EmailFrom are empty")
+}
+
+func parseReplyHeaderAddresses(headerName, raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+
+	addressParser := &mail.AddressParser{
+		WordDecoder: &mime.WordDecoder{
+			CharsetReader: messagecharset.Reader,
+		},
+	}
+
+	addresses, err := addressParser.ParseList(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s addresses: %w", headerName, err)
+	}
+
+	result := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		value := strings.TrimSpace(address.Address)
+		if value != "" {
+			result = append(result, value)
+		}
+	}
+
+	return result, nil
+}
+
+func getRegisteredEmailSet(db *api.DB) (map[string]struct{}, error) {
+	rows, err := db.Conn.Query(`
+		SELECT email
+		FROM users
+		WHERE BTRIM(email) <> ''
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query registered emails: %w", err)
+	}
+	defer rows.Close()
+
+	registered := make(map[string]struct{})
+
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			return nil, fmt.Errorf("scan registered email: %w", err)
+		}
+
+		key := strings.ToLower(strings.TrimSpace(address))
+		if key != "" {
+			registered[key] = struct{}{}
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate registered emails: %w", err)
+	}
+
+	return registered, nil
+}
+
+func buildReplyRecipients(
+	db *api.DB,
+	ctx *EmailReplyContext,
+	replyAll bool,
+) ([]string, error) {
+	if !replyAll {
+		to, err := extractReplyAddress(ctx.ReplyTo, ctx.EmailFrom)
+		if err != nil {
+			return nil, err
+		}
+
+		return []string{to}, nil
+	}
+
+	replyHeaderName := "From"
+	replyHeaderValue := ctx.EmailFrom
+	if strings.TrimSpace(ctx.ReplyTo) != "" {
+		replyHeaderName = "Reply-To"
+		replyHeaderValue = ctx.ReplyTo
+	}
+
+	headers := []struct {
+		name  string
+		value string
+	}{
+		{name: replyHeaderName, value: replyHeaderValue},
+		{name: "To", value: ctx.ToHeader},
+		{name: "Cc", value: ctx.CcHeader},
+	}
+
+	var candidates []string
+	for _, header := range headers {
+		addresses, err := parseReplyHeaderAddresses(header.name, header.value)
+		if err != nil {
+			return nil, err
+		}
+
+		candidates = append(candidates, addresses...)
+	}
+
+	registered, err := getRegisteredEmailSet(db)
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[string]struct{})
+	recipients := make([]string, 0, len(candidates))
+
+	for _, address := range candidates {
+		key := strings.ToLower(strings.TrimSpace(address))
+		if key == "" {
+			continue
+		}
+
+		if _, internal := registered[key]; internal {
+			continue
+		}
+
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+
+		seen[key] = struct{}{}
+		recipients = append(recipients, address)
+	}
+
+	if len(recipients) == 0 {
+		return nil, fmt.Errorf(
+			"нет получателей для ответа: после исключения адресов пользователей системы список пуст",
+		)
+	}
+
+	return recipients, nil
 }
 
 func normalizeMessageID(v string) string {
@@ -1326,6 +1465,8 @@ func GetEmailReplyContext(db *api.DB, emailID int64) (*EmailReplyContext, error)
 		Mailbox:          rec.Mailbox,
 		EmailFrom:        rec.EmailFrom,
 		ReplyTo:          rec.ReplyTo,
+		ToHeader:         rec.ToHeader,
+		CcHeader:         rec.CcHeader,
 		MessageID:        rec.MessageID,
 		InReplyTo:        rec.InReplyTo,
 		ReferencesHeader: rec.ReferencesHeader,
@@ -1389,23 +1530,42 @@ func BuildForwardDraft(db *api.DB, emailID int64, sourceType string) (*ForwardDr
 	}, nil
 }
 
-func BuildReplyDraft(db *api.DB, emailID int64, sourceType string) (*ReplyDraft, error) {
+func BuildReplyDraft(
+	db *api.DB,
+	emailID int64,
+	sourceType string,
+) (*ReplyDraft, error) {
+	return BuildReplyDraftWithMode(db, emailID, sourceType, false)
+}
+
+func BuildReplyDraftWithMode(
+	db *api.DB,
+	emailID int64,
+	sourceType string,
+	replyAll bool,
+) (*ReplyDraft, error) {
 	normalizedSource := normalizeSourceType(sourceType)
+
+	if replyAll && normalizedSource != "inbox" {
+		return nil, fmt.Errorf(
+			"ответить всем пока поддерживается только для входящих писем",
+		)
+	}
 
 	ctx, err := GetForwardContext(db, emailID, normalizedSource)
 	if err != nil {
 		return nil, err
 	}
 
-	to, err := extractReplyAddress(ctx.ReplyTo, ctx.EmailFrom)
+	recipients, err := buildReplyRecipients(db, ctx, replyAll)
 	if err != nil {
-		return nil, fmt.Errorf("build reply draft recipient: %w", err)
+		return nil, fmt.Errorf("build reply draft recipients: %w", err)
 	}
 
 	return &ReplyDraft{
 		EmailID: ctx.EmailID,
 		Mailbox: ctx.Mailbox,
-		To:      to,
+		To:      strings.Join(recipients, ", "),
 		Subject: buildReplySubject(ctx.EmailSubject),
 		Body:    buildReplyBody(ctx),
 	}, nil
@@ -1435,10 +1595,12 @@ func ReplyToEmail(db *api.DB, repo *DBRepo, smtpClient *mailsmtp.Client, imapCfg
 		return fmt.Errorf("get user mail auth: %w", err)
 	}
 
-	to, err := extractReplyAddress(ctx.ReplyTo, ctx.EmailFrom)
+	recipients, err := buildReplyRecipients(db, ctx, req.ReplyAll)
 	if err != nil {
-		return fmt.Errorf("reply-to email: %w", err)
+		return fmt.Errorf("reply-to email recipients: %w", err)
 	}
+
+	to := strings.Join(recipients, ", ")
 
 	subject := ctx.EmailSubject
 	if subject == "" {
@@ -1486,7 +1648,7 @@ func ReplyToEmail(db *api.DB, repo *DBRepo, smtpClient *mailsmtp.Client, imapCfg
 	if len(req.Attachments) == 0 {
 		raw, err = smtpClient.SendPlainText(
 			authData.Email,
-			[]string{to},
+			recipients,
 			headers,
 			req.Body,
 			auth,
@@ -1506,7 +1668,7 @@ func ReplyToEmail(db *api.DB, repo *DBRepo, smtpClient *mailsmtp.Client, imapCfg
 
 		raw, err = smtpClient.SendWithAttachments(
 			authData.Email,
-			[]string{to},
+			recipients,
 			headers,
 			req.Body,
 			smtpAttachments,
