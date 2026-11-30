@@ -30,6 +30,13 @@ class ParsedFile:
     name: str | None
     data: dict[str, extractor.validator.DataChunk] = field(default_factory=dict)
 
+    def unique_materials(self) -> dict[str, list[int]]:
+        res = {}
+        for sheet, data in self.data.items():
+            for i, elem in enumerate(data.material):
+                res[elem] = res.get(elem, []) + [i]
+        return res
+
 
 class ParserPipeline:
     @classmethod
@@ -62,7 +69,7 @@ class ParserPipeline:
         return tables
 
     @classmethod
-    def run(cls, wb: loader.Workbook) -> ParsedFile:
+    def run(cls, wb: loader.Workbook) -> ParsedFile | None:
         text_matcher = cls.build_default_headers()
 
         result = ParsedFile(wb.name)
@@ -74,10 +81,12 @@ class ParserPipeline:
             extracted_blocks = extractor.pipeline.ExtractorPipeline(annotated_table).run()
             table_data_chunk = extractor.validator.ValidatorPipeline.run(extracted_blocks)
             if not table_data_chunk:
-                print("Empty data on sheet!!!")
                 continue
             result.data[annotated_table.name] = table_data_chunk
             _save_dat_chunk_to_csv(table_data_chunk, Path(f"../private/csv_results/{wb.name or "unknown"}_{annotated_table.name}.csv"))
 
+        if len(result.data) == 0:
+            return None
 
         return result
+

@@ -1,10 +1,16 @@
+from enum import unique
+import logging
 import time
 from dataclasses import dataclass
 
+from database.models import TaskStatus
+from materials import parser
 from minio import Minio
 
+import materials
+import table
 import classify
-from cloud import MinIOClient
+from cloud import MinIOClient, get_bytes_object
 from database import (
     DatabaseManager,
     DocumentRepository,
@@ -23,6 +29,8 @@ MODEL_PATH = "classify/model.joblib"
 ATTACHMENTS_BUCKET = "orders-attachments"
 RESULTS_BUCKET = "results"
 
+logger = logging.getLogger("mail_processor")
+
 
 @dataclass
 class Source:
@@ -34,11 +42,118 @@ class Source:
     classicator: classify.ClassifyEmail
 
 
-def process_single_task(task, source: Source) -> None:
-    ...
+
+class TaskProcesser:
+    def __init__(self, sources: Source) -> None:
+        self.sources = sources
+        self.handlers = {
+                    TaskStatus.NEW: self._new_task_handler,
+                    TaskStatus.ML_CLASSIFIED: self._process_classified_task,
+                    TaskStatus.MANUAL_REVIEW_DONE: self._process_manual_matching
+                }
+
+    def process(self, task) -> None:
+        handler = self.handlers.get(task.status)
+        if handler:
+            try:
+                handler(task)
+                return
+            except Exception as err:
+                pass
+
+        self.sources.task_repo.mark_error(
+            task.id, "Внутренняя ошибка сервера. Пожалуйста, сообщите разработчикам."
+        )
+
+    def _new_task_handler(self, task) -> None:
+        email = self.sources.email_repo.get_by_id(task.email_id)
+        if email is None:
+            self.sources.task_repo.mark_error(task.id, "Email not found")
+            return
+
+        documents = self.sources.doc_repo.get_by_email_id(task.email_id)
+        file_names = [doc.filename for doc in documents if doc.filename]
+        files = "\n".join(file_names).strip() if file_names else None
+
+        parts = [email.email_subject or "", email.raw_email or "", files or ""]
+        text = "\n\n".join(part for part in parts if part).strip()
+
+        result = self.sources.classicator.run(text, file_names)
+
+        self.sources.email_repo.set_ml_result(email.id, result.proba, result.class_index, result.decision)
+
+        self.sources.task_repo.update_status(task.id, result.status)
+
+    def _process_classified_task(self, task) -> None:
+        email = self.sources.email_repo.get_by_id(task.email_id)
+        if email is None:
+            return
+        if email.model_decision is None:
+            logger.error(f"Task {task.id}: Not classified yet")
+            self.sources.task_repo.update_status(task.id, "new")
+            return
+
+        match email.model_decision:
+            case "request":
+                self._process_files(task)
+            case "calculation":
+                self._process_files(task)
+            case "question":
+                self.sources.task_repo.update_status(task.id, "question")
+            case "claim":
+                self.sources.task_repo.update_status(task.id, "claim")
+            case _:
+                logger.error(f"Task {task.id}: Unsupported class")
+                self.sources.task_repo.mark_error(task.id, "Неподдерживаемый класс письма.")
+                self.sources.task_repo.update_status(task.id, "error")
+
+    def _process_document(self, task, doc) -> tuple[table.parser.ParsedFile | None, dict[str,
+                                                                                         materials.ParseResults],
+                                                    set[str], str]:
+        filename = doc.minio_object_key
+        file_data = get_bytes_object(self.sources.cloud, ATTACHMENTS_BUCKET, filename)
+        if file_data is None:
+            logger.error(f"Task {task.id}: Can't open file {filename}")
+            return None, {}, set(), "Ошибка доступа к файлу"
+        
+        try:
+            wb = table.loader.TableLoader().load(file_data)
+        except Exception as err:
+            return None, {}, set(), "Ошибка доступа к файлу"
+
+        parsed = table.parser.ParserPipeline().run(wb)
+        if not parsed:
+            return None, {}, set(), "Пустой файл"
+
+        unique_materials = parsed.unique_materials()
+
+        # parsing materials (finding unique parts)
+        unique_materials_dict = {}
+        unique_parts = set()
+        parser = materials.ParserV2(materials.DELIMETERS)
+        for material in unique_materials.keys():
+            parse_results = parser.parse(material)
+            unique_materials_dict[material] = parse_results
+            unique_parts |= set(parse_results.parts)
+        
+        return parsed, unique_materials_dict, unique_parts, ""
+    
+    def _find_parts_in_base(self, parts: set[str]) -> None:
+        ...
+
+    def _process_files(self, task) -> None:
+        documents = self.sources.doc_repo.get_by_email_id(task.email_id)
+
+        for doc in documents:
+            parsed_file, materials, parts, err_msg = self._process_document(task, doc)
+
+    def _process_manual_matching(self, task) -> None:
+        ...
+
 
 
 def main_loop(source: Source) -> None:
+    processer = TaskProcesser(source)
     while True:
         try:
             while True:
@@ -48,7 +163,7 @@ def main_loop(source: Source) -> None:
 
                 for task in pending:
                     try:
-                        process_single_task(task, source)
+                        processer.process(task)
                     except Exception:
                         source.task_repo.update_status(task.id, "error")
                         source.task_repo.mark_error(task.id, "Внутренняя ошибка сервера. Пожалуйста, сообщите разработчикам.")
@@ -86,3 +201,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

@@ -105,9 +105,9 @@ def decide_by_thresholds(
     res = []
     for cls, idx, prob in zip(classes, indexes, proba):
         if prob >= threshold:
-            res.append((cls, idx, "classified", prob))
+            res.append((cls, idx, "ml_classified", prob))
         else:
-            res.append(("review", None, "review", prob))
+            res.append(("review", None, "ml_review", prob))
     return res
 
 
@@ -169,3 +169,4 @@ def development() -> None:
 if __name__ == "__main__":
     # train()
     development()
+

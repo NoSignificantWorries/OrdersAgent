@@ -39,7 +39,7 @@ class ClassifyEmail:
 
     def run(self, text: str, files: list[str]) -> ClassifyResult:
         if self.detect_claim_class(text):
-            return ClassifyResult(TaskClass.CLAIM, 4, "classified", 1.0)
+            return ClassifyResult(TaskClass.CLAIM, 3, "classified", 1.0)
 
         features = self.extract_features(text, files)
         pred_labels, pred_indexes, pred_proba = self.model.predict([features])
@@ -58,3 +58,4 @@ class ClassifyEmail:
                 cls = TaskClass.UNKNOWN
 
         return ClassifyResult(cls, predicted_class, new_status, proba)
+
