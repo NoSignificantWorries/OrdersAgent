@@ -55,13 +55,13 @@ class MappingRepository:
                 return mapping.target, mapping.article, mapping.black_list
             return None
 
-    def batch_find(self, sources: list[str]) -> dict[str, tuple[str, bool] | None]:
+    def batch_find(self, sources: list[str]) -> dict[str, tuple[str, str, bool] | None]:
         if not sources:
             return {}
         with DatabaseManager.session_scope() as session:
             query = select(Mapping).where(Mapping.source.in_(sources))
             mappings = session.execute(query).scalars().all()
-            result = {m.source: (m.target, m.article, m.black_list) for m in mappings}
+            result: dict[str, tuple[str, str, bool] | None] = {m.source: (m.target, m.article, m.black_list) for m in mappings}
             for s in sources:
                 if s not in result:
                     result[s] = None
@@ -451,3 +451,4 @@ class TaskRepository:
             if task:
                 task.assigned_to = None
                 task.updated_at = datetime.now(UTC)
+
