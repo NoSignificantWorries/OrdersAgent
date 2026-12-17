@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"path"
 
 	"mail/internal/config"
 	"mail/internal/parser"
@@ -809,6 +811,24 @@ func NewDBRepo(db *api.DB, incomingStore, outgoingStore *minio.CloudStorage) Rep
 	}
 }
 
+// safeObjectName — ASCII-имя для ключа MinIO: индекс + хеш оригинала + безопасное расширение.
+func safeObjectName(index int, name string) string {
+	ext := strings.ToLower(path.Ext(name))
+	var b strings.Builder
+	for _, r := range ext {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	ext = b.String()
+	if len(ext) > 10 {
+		ext = ""
+	}
+
+	sum := sha256.Sum256([]byte(name))
+	return fmt.Sprintf("%d_%s%s", index, hex.EncodeToString(sum[:])[:12], ext)
+}
+
 // GetUserMailAuth достаёт из users email и почтовые OAuth‑токены.
 func GetUserMailAuth(db *api.DB, userID int64) (*UserMailAuth, error) {
 	row := db.Conn.QueryRow(`
@@ -1193,15 +1213,14 @@ func (r *DBRepo) SaveOrder(userID int64, order any) (err error) {
 
 	if len(email.Files) > 0 {
 		for i, f := range email.Files {
-			name := f.Name
-			// Ключ в MinIO: userID/UIDValidity/uid/index_name
+			name := strings.ToValidUTF8(f.Name, "_")
+			// Ключ в MinIO: userID/UIDValidity/uid/index_hash.ext (только ASCII)
 			objectKey := fmt.Sprintf(
-				"%d/%d/%d/%d_%s",
+				"%d/%d/%d/%s",
 				userID,
 				email.UIDValidity,
 				emailUID,
-				i+1,
-				name,
+				safeObjectName(i+1, f.Name),
 			)
 
 			if upErr := r.incomingStore.Upload(ctx, objectKey, f.Data); upErr != nil {
@@ -1330,7 +1349,7 @@ func (r *DBRepo) SaveSentEmailWithAttachments(
 	}
 
 	for i, att := range attachments {
-		objectKey := fmt.Sprintf("%d/%d/%d_%s", *rec.UserID, sentEmailID, i+1, att.Filename)
+		objectKey := fmt.Sprintf("%d/%d/%s", *rec.UserID, sentEmailID, safeObjectName(i+1, att.Filename))
 
 		if err := r.outgoingStore.Upload(ctx, objectKey, att.Data); err != nil {
 			return 0, err
